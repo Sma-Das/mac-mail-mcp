@@ -27,7 +27,7 @@ class AccountMap:
         # an exclusion hides all of them.
         self._name_to_uuids: dict[str, list[str]] = {}
         self._uuid_to_name: dict[str, str] = {}
-        self._loaded_at: float = 0
+        self._loaded_at: float | None = None  # None = never
         self._lock = threading.Lock()
         self._async_lock = asyncio.Lock()
         self._refresh_task: asyncio.Task | None = None
@@ -71,14 +71,16 @@ class AccountMap:
     def has_verified_map(self) -> bool:
         """Loaded from Mail at least once, even if now past TTL."""
         with self._lock:
-            return self._loaded_at > 0
+            return self._loaded_at is not None
 
     def get_cached_accounts(
         self, allow_stale: bool = False
     ) -> list[dict[str, str]] | None:
         """``[{name, id}]``, or None when cold (or stale, by default)."""
         with self._lock:
-            if self._loaded_at == 0 or (self._is_stale() and not allow_stale):
+            if self._loaded_at is None or (
+                self._is_stale() and not allow_stale
+            ):
                 return None
             return [{"name": n, "id": u} for u, n in self._uuid_to_name.items()]
 
@@ -109,7 +111,7 @@ class AccountMap:
 
     def _is_stale(self) -> bool:
         return (
-            self._loaded_at == 0
+            self._loaded_at is None
             or time.monotonic() - self._loaded_at > _CACHE_TTL
         )
 
