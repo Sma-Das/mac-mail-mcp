@@ -1,0 +1,72 @@
+# apple-mail-mcp remote backend: Postgres + the MCP/agent HTTP service.
+#
+#   cd deploy && ./setup.sh && docker compose up -d --build
+#
+# The database is on an internal-only network (no host port, no egress).
+# The backend publishes one port, bound to BIND_IP (your Tailscale IP),
+# never to all interfaces.
+name: apple-mail-mcp
+
+services:
+  db:
+    image: postgres:17.12-alpine
+    environment:
+      POSTGRES_DB: applemail
+      POSTGRES_USER: applemail
+      POSTGRES_PASSWORD_FILE: /run/secrets/pg_password
+    secrets: [pg_password]
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    networks: [internal]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U applemail -d applemail"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  backend:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    image: apple-mail-mcp-backend:local
+    # Run as the host user that owns deploy/secrets (files stay 0600).
+    user: "${HOST_UID:?run setup.sh}:${HOST_GID:?run setup.sh}"
+    read_only: true
+    tmpfs: [/tmp]
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      APPLE_MAIL_BACKEND_DSN: "host=db dbname=applemail user=applemail"
+      APPLE_MAIL_BACKEND_PG_PASSWORD_FILE: /run/secrets/pg_password
+      APPLE_MAIL_BACKEND_AGENT_TOKEN_FILE: /run/secrets/agent_token
+      APPLE_MAIL_BACKEND_CLIENT_TOKEN_FILE: /run/secrets/client_token
+      APPLE_MAIL_BACKEND_ALLOWED_HOSTS: ${ALLOWED_HOSTS:-}
+      APPLE_MAIL_MY_ADDRESSES: ${MY_ADDRESSES:-}
+      APPLE_MAIL_VIP_SENDERS: ${VIP_SENDERS:-}
+      # Date-only filters and "today" follow the Mac's timezone.
+      TZ: ${TZ:-UTC}
+    secrets: [pg_password, agent_token, client_token]
+    ports:
+      - "${BIND_IP:?set BIND_IP in deploy/.env}:${PORT:-8765}:8765"
+    networks: [internal, public]
+    restart: unless-stopped
+
+networks:
+  internal:
+    internal: true
+  public: {}
+
+volumes:
+  pgdata:
+
+secrets:
+  pg_password:
+    file: ./secrets/pg_password
+  agent_token:
+    file: ./secrets/agent_token
+  client_token:
+    file: ./secrets/client_token

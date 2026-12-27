@@ -1,0 +1,60 @@
+name: Outlook build
+
+# Builds the Outlook MCP server's wheel, sdist and standalone Windows
+# executable. Pull requests that touch outlook/ get them as workflow
+# artifacts; an `outlook-v*` tag publishes them as a GitHub Release.
+
+on:
+  pull_request:
+    paths: ["outlook/**", ".github/workflows/outlook-release.yml"]
+  push:
+    tags: ["outlook-v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: outlook
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Check tag matches package version
+        if: startsWith(github.ref, 'refs/tags/outlook-v')
+        shell: bash
+        run: |
+          version=$(grep -m1 '^version' pyproject.toml | cut -d'"' -f2)
+          test "outlook-v$version" = "$GITHUB_REF_NAME"
+      - run: uv build --out-dir dist
+      - run: .\packaging\build_exe.ps1
+        shell: pwsh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: outlook-mcp
+          path: |
+            outlook/dist/*.whl
+            outlook/dist/*.tar.gz
+            outlook/dist/outlook-mcp.exe
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/outlook-v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: outlook-mcp
+          path: dist
+      - run: >-
+          gh release create "$GITHUB_REF_NAME" dist/*
+          --repo "$GITHUB_REPOSITORY" --generate-notes
+          --title "Outlook MCP ${GITHUB_REF_NAME#outlook-v}"
+        env:
+          GH_TOKEN: ${{ github.token }}

@@ -1,0 +1,360 @@
+# Tools
+
+Apple Mail MCP provides **11 MCP tools** — a consolidated API designed for AI assistants.
+
+## Overview
+
+| Tool | Purpose | Parameters |
+|------|---------|------------|
+| [`triage_inbox()`](#triage_inbox) | Rank unread/flagged mail across every account | `status?`, `since?`, `accounts?`, `mailboxes?`, `include_bulk?`, `sort?`, `limit?`, `cursor?` |
+| [`get_emails_batch()`](#get_emails_batch) | Read up to 25 emails in one call | `message_ids`, `max_chars?`, `strip_quoted?` |
+| [`get_thread()`](#get_thread) | Conversation including your Sent replies | `message_id`, `limit?` |
+| `list_accounts()` | List email accounts | — |
+| `list_mailboxes()` | List mailboxes | `account?` |
+| `get_emails()` | Get emails with filtering | `account?`, `mailbox?`, `filter?`, `limit?` |
+| `get_email()` | Get single email with content + attachments | `message_id`, `account?`, `mailbox?` |
+| `search()` | Search emails | `query`, `account?`, `mailbox?`, `scope?`, `limit?`, `exclude_mailboxes?`, `before?`, `after?`, `highlight?` |
+| `get_email_links()` | Extract links from an email | `message_id`, `account?`, `mailbox?` |
+| `get_email_attachment()` | Extract attachment content | `message_id`, `filename`, `account?`, `mailbox?` |
+| `get_attachment()` | *Deprecated* — use `get_email_attachment()` | `message_id`, `filename`, `account?`, `mailbox?` |
+
+### Tool annotations
+
+Every tool declares MCP tool annotations so clients and gateways can classify it without guessing from its name. All tools only read mail and declare `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`, and `openWorldHint: true` (the tools reach external systems: Mail.app and, through it, the accounts' mail servers). `get_email_attachment()` and `get_attachment()` write the extracted file to a local cache, but never change mail state. The hints are advisory: they do not replace read-only mode or account exclusion.
+
+---
+
+## `triage_inbox()`
+
+Ranks mail that may need attention across every visible account, using Mail's live read/flagged state. Start here for triage.
+
+| Parameter | Default | Description |
+|-----------|---------|-------------|
+| `status` | `"unread_or_flagged"` | Also `"unread"`, `"flagged"`, `"any"` |
+| `since` | — | `"24h"`, `"3d"`, `"2w"`, a date, an ISO datetime, or a previous `checkpoint` |
+| `accounts` | all visible | Account names to include |
+| `mailboxes` | `["INBOX"]` | `["*"]` = all but Junk/Trash/Sent/Drafts/Outbox |
+| `include_bulk` | `True` | Set `False` to drop newsletters and automated mail |
+| `sort` | `"priority"` | Or `"newest"` |
+| `limit` | `30` | Messages per page |
+| `cursor` | — | `next_cursor` from the previous page |
+
+Each message is scored from these signals and returned with the ones that applied:
+
+| Signal | Points | Source |
+|--------|-------:|--------|
+| `flagged` | +4 | Mail |
+| `vip_sender` | +4 | `[triage] vip_senders` (address or `@domain`) |
+| `addressed_to_me` / `not_addressed_to_me` | +2 / −1 | To/Cc vs. your addresses |
+| `in_thread_i_joined` | +2 | You sent a message in the thread |
+| `unread` | +1 | Mail |
+| `asks_question` | +1 | `?` in subject or opening lines |
+| `last_24h` | +1 | Received date |
+| `has_attachments` | +0.5 | Index |
+| `bulk_or_automated` | −3 | `List-Id`/`List-Unsubscribe`/`Precedence`/`Auto-Submitted`/no-reply sender |
+| `from_me` | −2 | Sender is you |
+
+`priority` is `high` (≥5), `medium` (≥2) or `low`. Header signals need the search index; without it you still get live state and the Mail signals. Your addresses come from `[triage] my_addresses`, or are inferred from the senders of your Sent mailboxes:
+
+```toml
+[triage]
+my_addresses = ["me@example.com"]          # else inferred from Sent
+vip_senders  = ["boss@work.example", "@bigclient.example"]
+mailboxes    = ["INBOX"]                   # ["*"] = all but Junk/Trash/Sent/Drafts
+```
+
+---
+
+## `get_emails_batch()`
+
+Reads up to 25 emails in one call. Requires the search index.
+
+| Parameter | Default | Description |
+|-----------|---------|-------------|
+| `message_ids` | required | IDs from `triage_inbox()`, `search()` or `get_emails()` |
+| `max_chars` | `4000` | Body cap per email (`content_truncated` says when it applied) |
+| `strip_quoted` | `True` | Drop quoted reply history |
+
+---
+
+## `get_thread()`
+
+Shows the conversation a message belongs to, oldest first, including your own Sent replies. `awaiting_my_reply` says whether it looks like your turn. Requires the search index.
+
+| Parameter | Default | Description |
+|-----------|---------|-------------|
+| `message_id` | required | Any message in the thread |
+| `limit` | `30` | Maximum messages |
+
+---
+
+## `list_accounts()`
+
+List all configured email accounts in Apple Mail.
+
+**Parameters:** None
+
+**Returns:** List of accounts with `name` and `id` fields.
+
+```python
+list_accounts()
+# → [{"name": "Work", "id": "abc123"}, {"name": "Personal", "id": "def456"}]
+```
+
+---
+
+## `list_mailboxes()`
+
+List all mailboxes for an email account.
+
+**Parameters:**
+
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `account` | `string?` | env default | Account name |
+
+**Returns:** List of mailboxes with `name` and `unreadCount` fields.
+
+```python
+list_mailboxes()
+# → [{"name": "INBOX", "unreadCount": 5}, {"name": "Sent", "unreadCount": 0}]
+
+list_mailboxes("Work")
+# → [{"name": "INBOX", "unreadCount": 12}, ...]
+```
+
+---
+
+## `get_emails()`
+
+Get emails from a mailbox with optional filtering. This is the primary tool for listing emails.
+
+**Parameters:**
+
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `account` | `string?` | env default | Account name |
+| `mailbox` | `string?` | `INBOX` | Mailbox name |
+| `filter` | `string?` | `all` | Filter type (see below) |
+| `limit` | `int?` | `50` | Max emails to return |
+
+**Filters:**
+
+| Filter | Description |
+|--------|-------------|
+| `all` | All emails (default) |
+| `unread` | Only unread emails |
+| `flagged` | Only flagged emails |
+| `today` | Emails received today |
+| `last_7_days` | Emails from the last 7 days |
+| `this_week` | Alias for `last_7_days` |
+
+**Returns:** List of email summaries sorted by date (newest first), each with: `id`, `subject`, `sender`, `date_received`, `read`, `flagged`.
+
+```python
+get_emails()
+# All emails from default mailbox
+
+get_emails(filter="unread", limit=10)
+# 10 most recent unread emails
+
+get_emails("Work", "INBOX", filter="today")
+# Today's work emails
+```
+
+---
+
+## `get_email()`
+
+Get a single email with full content. Uses a 4-strategy cascade to find the message:
+
+0. Read the `.emlx` file directly from disk via the index (~1–5ms, no JXA)
+1. Try the specified mailbox directly via JXA
+2. Look up the email's real location in the FTS5 index, then JXA
+3. Iterate all mailboxes with per-mailbox error handling (15s timeout, max 50 mailboxes)
+
+**Parameters:**
+
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `message_id` | `int` | *required* | Email ID (from list/search results) |
+| `account` | `string?` | env default | Helps find the message faster |
+| `mailbox` | `string?` | `INBOX` | Helps find the message faster |
+
+**Returns:** Full email with: `id`, `subject`, `sender`, `content` (full body text), `date_received`, `date_sent`, `read`, `flagged`, `reply_to`, `message_id` (RFC 822 Message-ID header), `to` and `cc` (lists of `{name, address}`; `name` is `""` when the header has no display name), `attachments` (list of `{filename, mime_type, size}`).
+
+```python
+get_email(12345)
+# → {"id": 12345, "subject": "Meeting notes", "content": "Hi team,...",
+#    "attachments": [{"filename": "notes.pdf", "mime_type": "application/pdf", "size": 52340}], ...}
+```
+
+> [!TIP]
+> If `account` and `mailbox` are not provided, the server searches all mailboxes in the default account to find the message.
+
+> [!NOTE]
+> The `attachments` list comes from JXA and only reports file attachments visible in Mail.app's UI. For reliable extraction (including inline images), use `get_email_attachment()`.
+
+---
+
+## `search()`
+
+Search emails with automatic FTS5 optimization. Uses the FTS5 index for fast search (~2ms) when available, falls back to JXA-based search otherwise.
+
+**Parameters:**
+
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `query` | `string` | *required* | Search term or phrase |
+| `account` | `string?` | `None` | Account filter. `None` = search all (FTS) or default (JXA) |
+| `mailbox` | `string?` | `None` | Mailbox filter. `None` = search all (FTS) or default (JXA) |
+| `scope` | `string?` | `all` | Search scope (see below) |
+| `limit` | `int?` | `20` | Max results |
+| `offset` | `int?` | `0` | Skip first N results (for pagination) |
+| `exclude_mailboxes` | `list?` | `["Drafts"]` | Mailboxes to exclude (FTS/attachment scopes only) |
+| `before` | `string?` | `None` | Only return emails before this date (YYYY-MM-DD) |
+| `after` | `string?` | `None` | Only return emails after this date (YYYY-MM-DD) |
+| `highlight` | `bool?` | `False` | Highlight matching terms in results |
+
+**Scopes:**
+
+| Scope | Searches | Engine |
+|-------|----------|--------|
+| `all` | Subject + sender + body | FTS5 (if indexed) |
+| `subject` | Subject line only | FTS5 column filter (if indexed) |
+| `sender` | Sender field only | FTS5 column filter (if indexed) |
+| `body` | Body content only | FTS5 (if indexed) |
+| `attachments` | Attachment filenames | SQL (requires index) |
+
+**Returns:** List of results sorted by relevance (FTS5) or date (JXA fallback), each with: `id`, `subject`, `sender`, `date_received`, `score`, `matched_in`, and optionally `content_snippet`, `account`, `mailbox`.
+
+**When nothing is found**, the return is `{"result": [], "hint": "..."}` instead of a list. The hint distinguishes three different situations, so a caller never mistakes an unusable index for an empty mailbox:
+
+| Situation | What the hint says |
+|-----------|--------------------|
+| Genuine zero match | Try fewer keywords, check spelling, widen the scope |
+| No index built | Subject and sender were searched live; **body text was not**. Names the index path and `apple-mail-mcp index` |
+| Index exists but holds 0 emails | The build could not read your mail — names the index path and the Full Disk Access prerequisite |
+
+**Scopes only the index can serve raise instead of returning empty**: `scope="body"`, `scope="attachments"`, and any `before`/`after` filter fail with a message naming the index path and how to build it. Subject and sender searches keep their live fallback.
+
+```python
+search("invoice")
+# Search everywhere — uses FTS5 for instant results
+
+search("john@example.com", scope="sender")
+# Find emails from a specific sender
+
+search("meeting notes", scope="body")
+# Search body content only
+
+search("pdf", scope="attachments")
+# Find emails with PDF attachments
+
+search("deadline", limit=5)
+# Top 5 results
+
+search("invoice", after="2025-01-01", before="2025-12-31")
+# Emails from 2025 only
+
+search("meeting", limit=20, offset=20)
+# Page 2 of results (skip first 20)
+
+search("meeting", highlight=True)
+# Results with matching terms highlighted
+```
+
+---
+
+## `get_email_links()`
+
+Extract all links (URLs) from an email's body content.
+
+**Parameters:**
+
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `message_id` | `int` | *required* | Email ID |
+| `account` | `string?` | `None` | Account (helps disambiguate) |
+| `mailbox` | `string?` | `None` | Mailbox (helps disambiguate) |
+
+**Returns:** List of links found in the email body.
+
+```python
+get_email_links(12345)
+# → [{"url": "https://example.com/invoice", "text": "View Invoice"}, ...]
+```
+
+---
+
+## `get_email_attachment()`
+
+Extract attachment content from an email. Parses the raw `.emlx` MIME structure, so it works for all attachment types including inline images.
+
+**Parameters:**
+
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `message_id` | `int` | *required* | Email ID |
+| `filename` | `string` | *required* | Attachment filename to extract |
+| `account` | `string?` | `None` | Account (helps disambiguate) |
+| `mailbox` | `string?` | `None` | Mailbox (helps disambiguate) |
+
+**Returns:** Dictionary with `filename`, `mime_type`, `size`, and `file_path`. The attachment bytes are written to `~/.apple-mail-mcp/attachments/` (owner-only permissions, cleaned up after 24 hours) and the path is returned — content is never inlined in the response.
+
+```python
+get_email_attachment(12345, "invoice.pdf")
+# → {"filename": "invoice.pdf", "mime_type": "application/pdf",
+#    "size": 52340, "file_path": "/Users/you/.apple-mail-mcp/attachments/tmpa1b2/invoice.pdf"}
+```
+
+A denied read of the email file (no Full Disk Access on the process running the server) raises an error naming the permission problem; "not found" means the attachment genuinely isn't in that message.
+
+> [!NOTE]
+> Requires the FTS5 search index. If upgrading from v0.1.x, run `apple-mail-mcp rebuild` to populate attachment metadata.
+
+---
+
+## `get_attachment()` *(Deprecated)*
+
+> [!WARNING]
+> `get_attachment()` is deprecated since v0.2.0. Use `get_email_attachment()` instead. The old name still works but may be removed in a future release.
+
+Identical to `get_email_attachment()`. See above for parameters and return value.
+
+---
+
+## MCP Resources
+
+Tools are model-invoked (the LLM calls them). **Resources** are typically client-polled — read-only data the MCP client can pull as context without an LLM round-trip.
+
+### `index://status` *(added v0.3.0)*
+
+Read-only JSON snapshot of FTS5 search-index health. Lets clients render an "index OK" indicator or surface staleness without invoking a tool.
+
+**MIME type:** `application/json`
+
+**Payload (when index exists):**
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `has_index` | `bool` | Always `true` when index file is present |
+| `email_count` | `int` | Number of indexed emails |
+| `mailbox_count` | `int` | Number of distinct (account, mailbox) pairs |
+| `attachment_count` | `int` | Total attachment metadata rows |
+| `disk_email_count` | `int?` | Total `.emlx` files on disk (best-effort; `null` if Full Disk Access denied) |
+| `db_size_mb` | `float` | Size of index DB on disk, rounded to 0.01 MB |
+| `capped_mailboxes` | `int` | Number of mailboxes that hit `APPLE_MAIL_INDEX_MAX_EMAILS` cap |
+| `failed_jobs_count` | `int` | Rows in the dead-letter queue (`.emlx` parses that failed) |
+| `last_sync` | `string?` | ISO-8601 of last sync, or `null` if never synced |
+| `staleness_hours` | `float?` | Hours since `last_sync`, rounded to 0.01 |
+| `excluded_accounts` | `list[str]` | Account display names hidden via `APPLE_MAIL_INDEX_EXCLUDE_ACCOUNTS` |
+
+**Payload (when no index):**
+
+```json
+{
+  "has_index": false,
+  "message": "No index found. Run 'apple-mail-mcp index' to build it."
+}
+```

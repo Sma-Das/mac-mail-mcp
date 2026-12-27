@@ -1,0 +1,91 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv sync --locked --group dev
+      - run: uv run ruff check src/ tests/
+      - run: uv run ruff format --check src/ tests/
+      - run: uv run ty check src/
+
+  # macOS runner: the project is macOS-only, and most of the suite runs
+  # without Mail.app present (parsing, search, config, builders).
+  test:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      # One job, not a matrix: each run takes seconds, but every job is billed
+      # as at least a minute and macOS minutes count 10x.
+      - name: Test on each Python version
+        run: |
+          failed=""
+          for v in 3.11 3.12 3.13 3.14; do
+            echo "::group::Python $v"
+            { uv sync --locked --group dev --python "$v" && uv run --python "$v" pytest -q; } || failed="$failed $v"
+            echo "::endgroup::"
+          done
+          if [ -n "$failed" ]; then echo "::error::Failed on Python$failed"; exit 1; fi
+
+  # Remote backend: agent -> backend -> MCP client against real Postgres.
+  remote:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17.12-alpine
+        env:
+          POSTGRES_PASSWORD: test
+          POSTGRES_DB: amm_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s
+          --health-timeout 5s --health-retries 10
+    env:
+      APPLE_MAIL_TEST_PG_DSN: postgresql://postgres:test@127.0.0.1:5432/amm_test
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv sync --locked --group dev
+      - run: uv run pytest -q tests/test_remote_e2e.py
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: docker build -t apple-mail-mcp-backend:ci .
+
+  # Outlook server: a separate project in outlook/. The COM backend is
+  # tested against a fake object model, so this runs on any OS; Windows
+  # also checks that pywin32 installs and the package imports there.
+  outlook:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: outlook
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv sync --locked --group dev
+      - run: uv run ruff check src tests
+      - run: uv run ruff format --check src tests
+      - run: uv run pytest -q
