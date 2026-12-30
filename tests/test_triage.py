@@ -16,14 +16,14 @@ import pytest
 from fastmcp import Client
 
 import apple_mail_mcp.triage as triage_mod
-from apple_mail_mcp.index.disk import parse_emlx_strict
+from apple_mail_mcp.index.disk import find_message_file, parse_emlx_strict
 from apple_mail_mcp.index.envelope_direct import (
     TriageQuery,
     fetch_triage_candidates,
 )
 from apple_mail_mcp.index.manager import IndexManager
 from apple_mail_mcp.index.schema import upsert_email
-from apple_mail_mcp.server import mcp
+from apple_mail_mcp.server import get_email, get_email_links, mcp
 from apple_mail_mcp.triage import (
     get_emails_batch,
     get_thread,
@@ -745,6 +745,107 @@ class TestBatchAndThread:
             assert out["awaiting_my_reply"] is True
             with pytest.raises(ValueError):
                 await get_thread(501)
+
+
+class TestMailNewerThanTheIndex:
+    """Ids from triage_inbox open before the next sync indexes them."""
+
+    @pytest.fixture
+    def new_mail(self, env_dir):
+        """On disk and in the Envelope Index, but never indexed."""
+
+        def write(account: str, mailbox: str, name: str) -> None:
+            box = env_dir / account
+            for part in mailbox.split("/"):
+                box = box / f"{part}.mbox"
+            _emlx(
+                box / "STORE-GUID" / "Data" / "Messages" / name,
+                "From: a@b.example\nSubject: Just in\nContent-Type: text/html",
+                '<a href="https://example.com/new">open</a>',
+            )
+
+        write(ACC_W, "Archive/INBOX", "105.partial.emlx")
+        write(ACC_W, "INBOX", "107.emlx")  # marked deleted by Mail
+        write(ACC_P, "[Gmail]/All Mail", "103.emlx")
+        write(ACC_P, "[Gmail]/Spam", "104.emlx")
+
+    async def test_every_read_tool_opens_it_without_mail_app(
+        self, server_env, new_mail
+    ):
+        # conftest fails the test on any osascript call.
+        assert (await get_email(105))["subject"] == "Just in"
+        links = await get_email_links(105)
+        assert links["links"][0]["url"] == "https://example.com/new"
+        out = await get_emails_batch([105, 103])
+        assert out["errors"] == []
+        assert [e["mailbox"] for e in out["emails"]] == [
+            "Archive/INBOX",
+            "[Gmail]/All Mail",
+        ]
+
+    async def test_hidden_account_stays_hidden(
+        self, server_env, new_mail, monkeypatch
+    ):
+        monkeypatch.setenv("APPLE_MAIL_INDEX_EXCLUDE_ACCOUNTS", "Personal")
+        acct = _acct_map()
+        acct.names_to_uuids.side_effect = lambda names: (
+            {ACC_P} if "Personal" in names else set()
+        )
+        with patch("apple_mail_mcp.server._get_account_map", return_value=acct):
+            for tool in (get_email, get_email_links):
+                with pytest.raises(ValueError, match="103 not found"):
+                    await tool(103)
+            out = await get_emails_batch([103])
+        assert out["emails"] == []
+        assert out["errors"] == [{"id": 103, "error": "not found in index"}]
+
+    def test_filters_and_exclusions_apply(
+        self, server_env, new_mail, index, monkeypatch
+    ):
+        assert index.find_email_path(105, account=ACC_W, mailbox="inbox")
+        assert index.find_email_path(105, account=ACC_P) is None
+        assert index.find_email_path(105, mailbox="Sent") is None
+        assert index.find_email_path(105, indexed_only=True) is None
+        assert index.find_email_path(107) is None  # deleted in Mail
+        assert index.find_email_path(104)
+        monkeypatch.setenv("APPLE_MAIL_INDEX_EXCLUDE_MAILBOXES", "Spam")
+        assert index.find_email_path(104) is None
+
+    def test_finished_download_is_found_under_its_new_name(
+        self, server_env, new_mail, index
+    ):
+        old = index.find_email_path(105)
+        conn = index._get_conn()
+        upsert_email(conn, parse_emlx_strict(old), ACC_W, "Archive/INBOX")
+        conn.commit()
+        new = old.rename(old.with_name("105.emlx"))
+        assert index.find_email_path(105) == new
+        assert index.find_email_path(105, indexed_only=True) == old
+
+
+class TestFindMessageFile:
+    @pytest.mark.parametrize(
+        ("message_id", "shard"),
+        [(999, ""), (1000, "1"), (12345, "2/1"), (123456, "3/2/1")],
+    )
+    def test_shards(self, tmp_path, message_id, shard):
+        folder = tmp_path / "A" / "INBOX.mbox" / "G" / "Data" / shard
+        path = folder / "Messages" / f"{message_id}.emlx"
+        path.parent.mkdir(parents=True)
+        path.touch()
+        assert find_message_file(tmp_path, "A", "INBOX", message_id) == path
+        assert find_message_file(tmp_path, "A", "INBOX", 7) is None
+        assert find_message_file(tmp_path, "A", "Gone", message_id) is None
+
+    def test_mailbox_name_cannot_leave_the_store(self, tmp_path):
+        store = tmp_path / "V10"
+        (store / "A").mkdir(parents=True)
+        _emlx(
+            tmp_path / "x.mbox" / "G" / "Data" / "Messages" / "1.emlx",
+            "From: a@b",
+        )
+        assert find_message_file(store, "A", "../../x", 1) is None
+        assert find_message_file(store, "..", "x", 1) is None
 
 
 class TestOverMcpProtocol:

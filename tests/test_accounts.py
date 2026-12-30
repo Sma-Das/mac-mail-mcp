@@ -2,11 +2,21 @@
 
 from __future__ import annotations
 
+import asyncio
+import os
+import time
 from unittest.mock import patch
 
 import pytest
 
-from apple_mail_mcp.index.accounts import _CACHE_TTL, AccountMap
+from apple_mail_mcp.executor import run_jxa_async
+from apple_mail_mcp.index.accounts import (
+    _CACHE_TTL,
+    AccountMap,
+    ExclusionUnresolvedError,
+    _snapshot_path,
+    resolve_excluded_account_uuids,
+)
 
 SAMPLE_ACCOUNTS = [
     {"name": "Work", "id": "AAAAAAAA-0000-4000-8000-000000000001"},
@@ -120,3 +130,97 @@ class TestEnsureLoaded:
         await m.ensure_loaded()
 
         mock_exec.assert_not_called()
+
+
+class TestSnapshot:
+    """Names from the last run let a new server answer before Mail does."""
+
+    @pytest.fixture(autouse=True)
+    def _index_dir(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("APPLE_MAIL_INDEX_PATH", str(tmp_path / "index.db"))
+
+    @pytest.fixture
+    def saved(self, loaded_map):
+        loaded_map.save_snapshot()
+        return _snapshot_path()
+
+    @patch("apple_mail_mcp.executor.execute_with_core_async")
+    async def test_served_at_once_then_refreshed(self, mock_exec, saved):
+        renamed = [{"name": "Renamed", "id": SAMPLE_ACCOUNTS[0]["id"]}]
+        mock_exec.return_value = renamed
+        m = AccountMap()
+        m.load_snapshot()
+        assert m.get_cached_accounts() is None  # list_accounts asks Mail
+
+        await m.ensure_loaded("Work")
+        mock_exec.assert_not_called()
+        assert m.name_to_uuid("Work") == SAMPLE_ACCOUNTS[0]["id"]
+
+        await m._refresh_task
+        assert m.get_cached_accounts() == renamed
+        again = AccountMap()
+        again.load_snapshot()
+        assert again.get_cached_accounts(allow_stale=True) == renamed
+
+    @patch("apple_mail_mcp.executor.execute_with_core_async")
+    async def test_unknown_name_still_asks_mail(self, mock_exec, saved):
+        mock_exec.return_value = [{"name": "New", "id": "N"}]
+        m = AccountMap()
+        m.load_snapshot()
+        await m.ensure_loaded("New")
+        assert m.name_to_uuid("New") == "N"
+
+    @patch(
+        "apple_mail_mcp.executor.execute_with_core", side_effect=RuntimeError
+    )
+    def test_exclusions_never_rest_on_it(self, _exec, saved, monkeypatch):
+        m = AccountMap.get_instance()
+        m.load_snapshot()
+        with pytest.raises(ExclusionUnresolvedError):
+            resolve_excluded_account_uuids({"Work"})
+
+        monkeypatch.setenv("APPLE_MAIL_INDEX_EXCLUDE_ACCOUNTS", "Work")
+        m = AccountMap()
+        m.load_snapshot()
+        assert m.get_cached_accounts(allow_stale=True) is None
+
+    def test_not_written_with_exclusions(self, loaded_map, monkeypatch):
+        monkeypatch.setenv("APPLE_MAIL_INDEX_EXCLUDE_ACCOUNTS", "Work")
+        loaded_map.save_snapshot()
+        assert not _snapshot_path().exists()
+
+    @pytest.mark.parametrize("text", ["", "{", "3", "[1]", "{}", "[]", "null"])
+    def test_damaged_file_means_cold(self, saved, text):
+        saved.write_text(text)
+        m = AccountMap()
+        m.load_snapshot()
+        assert m.get_cached_accounts(allow_stale=True) is None
+
+    def test_private_and_expires(self, saved):
+        assert saved.stat().st_mode & 0o777 == 0o600
+        old = time.time() - 8 * 86400
+        os.utime(saved, (old, old))
+        m = AccountMap()
+        m.load_snapshot()
+        assert m.get_cached_accounts(allow_stale=True) is None
+
+
+async def test_cancelled_script_is_killed(monkeypatch):
+    monkeypatch.setattr("apple_mail_mcp.executor._OSASCRIPT", ("sleep",))
+    started = []
+    running = asyncio.Event()
+    real = asyncio.create_subprocess_exec
+
+    async def spy(*args, **kw):
+        started.append(await real(*args, **kw))
+        running.set()
+        return started[0]
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", spy)
+    task = asyncio.create_task(run_jxa_async("30"))
+    await running.wait()
+    await asyncio.sleep(0)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert started[0].returncode is not None

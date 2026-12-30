@@ -989,6 +989,30 @@ def iter_disk_fingerprints(
             yield (*entry, None, None)
 
 
+def find_message_file(
+    mail_dir: Path, account: str, mailbox: str, message_id: int
+) -> Path | None:
+    """The .emlx of one message in a known mailbox, by probing where Mail
+    puts it: ``<box>.mbox/<store>/Data/<digits>/Messages``, digits being those
+    of ``id // 1000`` reversed (123456 → 3/2/1; none below 1000).
+    """
+    names = mailbox.split("/")
+    if any(n in ("", ".", "..") for n in (account, *names)):
+        return None
+    box = mail_dir.joinpath(account, *(f"{n}.mbox" for n in names))
+    shard = [*reversed(str(message_id // 1000))] if message_id >= 1000 else []
+    try:
+        stores = [e.name for e in os.scandir(box) if e.is_dir()]
+    except OSError:
+        return None
+    for store in stores:
+        folder = box.joinpath(store, "Data", *shard, "Messages")
+        for name in (f"{message_id}.emlx", f"{message_id}.partial.emlx"):
+            if (folder / name).is_file():
+                return folder / name
+    return None
+
+
 def mailbox_from_parts(parts: Iterable[str]) -> str:
     """Path components below the account → ``Inbox/Clients``: everything up
     to the last ``.mbox`` before the message store. ``Unknown`` if none.

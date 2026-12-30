@@ -248,7 +248,8 @@ def generate(store: Path, count: int) -> None:
         box_dir = root / account
         for part in mailbox.split("/"):
             box_dir = box_dir / f"{part}.mbox"
-        folder = box_dir / account / "Data" / str(mid // 1000 % 10) / "Messages"
+        shard = [*reversed(str(mid // 1000))] if mid >= 1000 else []
+        folder = box_dir.joinpath(account, "Data", *shard, "Messages")
         folder.mkdir(parents=True, exist_ok=True)
         path = folder / f"{mid}.emlx"
         path.write_bytes(_emlx(mime, read, flagged))

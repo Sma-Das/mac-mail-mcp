@@ -55,7 +55,7 @@ the product, not comments. New filter/scope: extend the Literal in `choices.py`
 register with `@mcp.tool(annotations=_READ_ONLY)` (tests scan that spelling); a
 write tool must call `_ensure_writable()` first.
 
-`get_email` cascade: 0 disk → 1 JXA named mailbox → 2 index lookup + JXA → 3
+`get_email` cascade: 0 disk (index path, else located via the Envelope Index) → 1 JXA named mailbox → 2 index lookup + JXA → 3
 all mailboxes (`STRATEGY3_MAX_MAILBOXES`, timeout). Same schema from all four.
 
 ## Invariants
@@ -89,6 +89,10 @@ all mailboxes (`STRATEGY3_MAX_MAILBOXES`, timeout). Same schema from all four.
   entry points (CLI, agent) may ask for more than 1.
 - `messages_sent_sender` (backend) must keep the same predicate as the
   query in `_my_addresses()`.
+- `accounts.json` (account names from the last run) only lets `serve` answer
+  before Mail does. Never verified, never read or written with exclusions.
+- `list_mailboxes` stays on JXA: the Envelope Index's unread counters do not
+  match Mail's (off by over 10x for INBOX on a real store).
 - JXA: always `MailCore.batchFetch()` a column, never per-message property
   reads (87x). Interpolate only through `json.dumps()`.
 

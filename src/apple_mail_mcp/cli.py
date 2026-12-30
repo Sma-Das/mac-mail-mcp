@@ -188,6 +188,7 @@ def _sync_then_watch(manager: "IndexManager", watch: bool) -> None:
 def _run_serve(watch: bool = False, read_only: bool = False) -> None:
     from . import config
     from .index import IndexLock, IndexManager
+    from .index.accounts import AccountMap
     from .server import _cleanup_old_attachments, mcp
 
     if read_only:
@@ -198,6 +199,7 @@ def _run_serve(watch: bool = False, read_only: bool = False) -> None:
     except Exception:
         pass
 
+    AccountMap.get_instance().load_snapshot()
     manager = IndexManager.get_instance()
     # Single writer (#106). Taken even with no index: opportunistic writes
     # would create the file. This frame, blocked in mcp.run(), keeps it held.

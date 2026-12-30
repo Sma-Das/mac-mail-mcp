@@ -265,6 +265,23 @@ def fetch_recent_messages(
         return [_to_row(r) for r in cursor]
 
 
+def fetch_location(
+    envelope_path: Path, message_id: int
+) -> tuple[str, str] | None:
+    """(account uuid, mailbox path) of the message's own mailbox; None if
+    gone or marked deleted.
+    """
+    with connect(envelope_path) as conn:
+        row = conn.execute(
+            "SELECT mb.url FROM messages m "
+            "JOIN mailboxes mb ON mb.ROWID = m.mailbox "
+            "WHERE m.ROWID = ? AND m.deleted = 0",
+            (message_id,),
+        ).fetchone()
+    account, mailbox = _parse_mailbox_url(row[0] if row else None)
+    return (account, mailbox) if account and mailbox else None
+
+
 def fetch_flags(
     envelope_path: Path, message_ids: list[int]
 ) -> dict[int, tuple[bool, bool]]:

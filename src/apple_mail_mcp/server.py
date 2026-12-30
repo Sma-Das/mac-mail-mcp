@@ -505,6 +505,7 @@ async def list_accounts() -> list[Account]:
     if accounts is None:
         accounts = await execute_with_core_async(LIST_ACCOUNTS_JS)
         acct_map.load_from_jxa(accounts)
+        acct_map.save_snapshot()
     return [a for a in accounts if not _hidden_account(a.get("name"))]
 
 

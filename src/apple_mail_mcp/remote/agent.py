@@ -308,6 +308,8 @@ class Agent:
             int(p["message_id"]),
             account=p.get("account"),
             mailbox=p.get("mailbox"),
+            # The backend only asks about rows this index sent it.
+            indexed_only=True,
         )
         if path is None:
             return {"error": "email file not found on the Mac"}

@@ -53,7 +53,7 @@ async def run_jxa_async(script: str, timeout: int = 120) -> str:
     )
     try:
         stdout, stderr = await asyncio.wait_for(process.communicate(), timeout)
-    except TimeoutError:
+    except BaseException:  # timeout or cancellation: leave no orphan
         process.kill()
         await process.wait()
         raise

@@ -398,14 +398,24 @@ class IndexManager:
         message_id: int,
         account: str | None = None,
         mailbox: str | None = None,
+        *,
+        indexed_only: bool = False,
     ) -> Path | None:
         """Only paths inside the Mail store: whoever can write the index
         could otherwise aim this FDA-holding process at any file.
+
+        Mail newer than the last sync (no row, or the row's file is gone) is
+        located through the Envelope Index unless ``indexed_only``. Callers
+        still gate the path on excluded accounts.
         """
         row = self._find(message_id, account, mailbox)
-        if not row or not row["emlx_path"]:
+        path = Path(row["emlx_path"]) if row and row["emlx_path"] else None
+        if not indexed_only and (path is None or not path.exists()):
+            live = self._find_unindexed(message_id, account, mailbox)
+            if live is not None:
+                return live
+        if path is None:
             return None
-        path = Path(row["emlx_path"])
         with contextlib.suppress(FileNotFoundError, PermissionError):
             if disk.is_within(path, disk.find_mail_directory()):
                 return path
@@ -415,6 +425,37 @@ class IndexManager:
             path,
         )
         return None
+
+    def _find_unindexed(
+        self, message_id: int, account: str | None, mailbox: str | None
+    ) -> Path | None:
+        """A message Mail has and the index doesn't. Mailboxes kept out of
+        the index on purpose stay not found.
+        """
+        from . import envelope_direct as envelope
+
+        try:
+            mail_dir = disk.find_mail_directory()
+            found = envelope.fetch_location(
+                envelope.envelope_index_path(mail_dir), message_id
+            )
+        except (OSError, sqlite3.Error) as e:
+            logger.debug("Envelope lookup of %s failed: %s", message_id, e)
+            return None
+        if found is None or (account and account != found[0]):
+            return None
+        if mailbox:  # as _match: full path or trailing segments
+            have, want = found[1].casefold(), mailbox.casefold()
+            if have != want and not have.endswith("/" + want):
+                return None
+        if not disk.mailbox_indexable(
+            found[1],
+            config.get_index_exclude_mailboxes(),
+            config.get_index_include_mailboxes(),
+        ):
+            return None
+        path = disk.find_message_file(mail_dir, *found, message_id)
+        return path if path and disk.is_within(path, mail_dir) else None
 
     def delete_email(
         self,
