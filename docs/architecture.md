@@ -26,7 +26,8 @@ From: sender@example.com      ← RFC 5322 message
   6 draft.
 - `.partial.emlx` holds the MIME skeleton only; attachment payloads sit at
   `Attachments/<message id>/<part number>/<filename>`.
-- Layout: `~/Library/Mail/V10/<account UUID>/<mailbox>.mbox/<shards>/Messages/<id>.emlx`.
+- Layout: `~/Library/Mail/V10/<account UUID>/<mailbox>.mbox/<store>/Data/<shards>/Messages/<id>.emlx`.
+  Shards are the digits of `id // 1000` reversed: 123456 is in `3/2/1`.
   Nested mailboxes are nested `.mbox` folders. Ids are unique per mailbox only.
 
 ## JXA

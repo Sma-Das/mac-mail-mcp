@@ -505,6 +505,7 @@ async def list_accounts() -> list[Account]:
     if accounts is None:
         accounts = await execute_with_core_async(LIST_ACCOUNTS_JS)
         acct_map.load_from_jxa(accounts)
+        acct_map.save_snapshot()
     return [a for a in accounts if not _hidden_account(a.get("name"))]
 
 
@@ -818,7 +819,10 @@ async def get_email(
         if manager.has_index():
             uuid, excluded = await index_hint()
             path = manager.find_email_path(
-                message_id, account=uuid, mailbox=mailbox
+                message_id,
+                account=uuid,
+                mailbox=mailbox,
+                exclude_accounts=excluded,
             )
             if path and _path_in_excluded_account(path, excluded):
                 raise hidden
@@ -973,6 +977,7 @@ async def _resolve_emlx_path(
         message_id,
         account=scope.account_uuids[0] if scope.account_uuids else None,
         mailbox=mailbox,
+        exclude_accounts=scope.excluded_uuids,
     )
     if not path:
         raise ValueError(f"Email {message_id} not found in index.")

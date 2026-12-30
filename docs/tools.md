@@ -168,7 +168,7 @@ get_emails("Work", "INBOX", filter="today")
 
 Get a single email with full content. Uses a 4-strategy cascade to find the message:
 
-0. Read the `.emlx` file directly from disk via the index (~1–5ms, no JXA)
+0. Read the `.emlx` file directly from disk via the index, or via Mail's Envelope Index if the message is newer than the last sync (~1–5ms, no JXA)
 1. Try the specified mailbox directly via JXA
 2. Look up the email's real location in the FTS5 index, then JXA
 3. Iterate all mailboxes with per-mailbox error handling (15s timeout, max 50 mailboxes)

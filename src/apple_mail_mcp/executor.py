@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import subprocess
 from typing import Any
@@ -53,8 +54,9 @@ async def run_jxa_async(script: str, timeout: int = 120) -> str:
     )
     try:
         stdout, stderr = await asyncio.wait_for(process.communicate(), timeout)
-    except TimeoutError:
-        process.kill()
+    except BaseException:  # timeout or cancellation: leave no orphan
+        with contextlib.suppress(ProcessLookupError):  # just exited
+            process.kill()
         await process.wait()
         raise
     if process.returncode != 0:

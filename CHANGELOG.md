@@ -36,6 +36,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Measured on a generated 40K-message store (`benchmarks/synthetic.py`), old and new code alternating, identical results checked.
 
+- **New mail opens before the index catches up.** `triage_inbox()` and `get_emails()` list a message as soon as Mail has it, but until the next sync `get_email()` went through Mail.app for it (2-5 s, and 23-30 s in a large inbox) and `get_emails_batch()`, `get_email_links()` and `get_email_attachment()` said "not found in index". The file is now found through Mail's Envelope Index, and the whole call takes about 6 ms. The same goes for a message whose file was renamed when its download finished.
+- **The first call of a new server no longer waits for Mail.app.** Account names from the last run are kept in `accounts.json` (0600, next to the index, at most 7 days) and refreshed in the background. A renamed account can show its old name until that refresh finishes. Not used when `exclude_accounts` is set; `list_accounts()` and unknown names still ask Mail.
 - **Search ranks before it reads.** Matches are ranked from the FTS index and filtered through covering indexes; message rows load only for the returned page. A common term: 61 → 17 ms, with a date range 70 → 5 ms, with highlights 69 → 19 ms.
 - **`triage_inbox()` 66 → 4 ms, `get_thread()` 96 → 1 ms.** "Which addresses are mine" is answered from an index over the Sent mailboxes, and "a conversation I wrote in" is checked per returned message instead of listing every conversation.
 - **`apple-mail-mcp index` and `rebuild` parse in several processes** (half the cores, at most 6). 40K messages: 44 → 12 s. The database is the same as a single-process build. `--profile` stays single-process.
