@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import os
 import time
-from unittest.mock import patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 
@@ -224,3 +224,15 @@ async def test_cancelled_script_is_killed(monkeypatch):
     with pytest.raises(asyncio.CancelledError):
         await task
     assert started[0].returncode is not None
+
+
+async def test_cancelled_as_the_script_exits(monkeypatch):
+    """kill() on a reaped child must not replace the cancellation."""
+    process = AsyncMock()
+    process.communicate.side_effect = asyncio.CancelledError
+    process.kill = Mock(side_effect=ProcessLookupError)
+    monkeypatch.setattr(
+        asyncio, "create_subprocess_exec", AsyncMock(return_value=process)
+    )
+    with pytest.raises(asyncio.CancelledError):
+        await run_jxa_async("x")

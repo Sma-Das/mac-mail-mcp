@@ -791,10 +791,21 @@ class TestMailNewerThanTheIndex:
         acct.names_to_uuids.side_effect = lambda names: (
             {ACC_P} if "Personal" in names else set()
         )
-        with patch("apple_mail_mcp.server._get_account_map", return_value=acct):
+        jxa = AsyncMock(side_effect=RuntimeError("Message not found"))
+        with (
+            patch("apple_mail_mcp.server._get_account_map", return_value=acct),
+            patch("apple_mail_mcp.server.execute_with_core_async", jxa),
+        ):
+            # Indistinguishable from an id that doesn't exist.
             for tool in (get_email, get_email_links):
-                with pytest.raises(ValueError, match="103 not found"):
-                    await tool(103)
+                seen = []
+                for mid in (103, 999):
+                    jxa.reset_mock()
+                    with pytest.raises(ValueError) as e:
+                        await tool(mid)
+                    text = str(e.value).replace(str(mid), "N")
+                    seen.append((text, jxa.await_count))
+                assert seen[0] == seen[1]
             out = await get_emails_batch([103])
         assert out["emails"] == []
         assert out["errors"] == [{"id": 103, "error": "not found in index"}]

@@ -12,7 +12,7 @@ import logging
 import sqlite3
 import threading
 import time
-from collections.abc import Callable, Generator
+from collections.abc import Callable, Collection, Generator
 from dataclasses import dataclass, field
 from datetime import datetime
 from itertools import islice
@@ -400,20 +400,22 @@ class IndexManager:
         mailbox: str | None = None,
         *,
         indexed_only: bool = False,
+        exclude_accounts: Collection[str] = (),
     ) -> Path | None:
         """Only paths inside the Mail store: whoever can write the index
         could otherwise aim this FDA-holding process at any file.
 
         Mail newer than the last sync (no row, or the row's file is gone) is
-        located through the Envelope Index unless ``indexed_only``. Callers
-        still gate the path on excluded accounts.
+        located through the Envelope Index unless ``indexed_only``; in
+        ``exclude_accounts`` (UUIDs) it is None, like an unknown id. Callers
+        still gate the path: a stale row may belong to a hidden account.
         """
         row = self._find(message_id, account, mailbox)
         path = Path(row["emlx_path"]) if row and row["emlx_path"] else None
         if not indexed_only and (path is None or not path.exists()):
             live = self._find_unindexed(message_id, account, mailbox)
-            if live is not None:
-                return live
+            if live is not None and live[0] not in exclude_accounts:
+                return live[1]
         if path is None:
             return None
         with contextlib.suppress(FileNotFoundError, PermissionError):
@@ -428,8 +430,9 @@ class IndexManager:
 
     def _find_unindexed(
         self, message_id: int, account: str | None, mailbox: str | None
-    ) -> Path | None:
-        """A message Mail has and the index doesn't. Mailboxes kept out of
+    ) -> tuple[str, Path] | None:
+        """(account UUID, path) of a message Mail has and the index doesn't,
+        hidden or not: same work, so same timing. Mailboxes kept out of
         the index on purpose stay not found.
         """
         from . import envelope_direct as envelope
@@ -455,7 +458,9 @@ class IndexManager:
         ):
             return None
         path = disk.find_message_file(mail_dir, *found, message_id)
-        return path if path and disk.is_within(path, mail_dir) else None
+        if path is None or not disk.is_within(path, mail_dir):
+            return None
+        return found[0], path
 
     def delete_email(
         self,

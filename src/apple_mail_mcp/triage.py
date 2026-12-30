@@ -370,7 +370,9 @@ async def get_emails_batch(
     scope = await server._index_account_scope(None, want_names=False)
 
     def read(mid: int, anchors, live) -> dict:
-        path = manager.find_email_path(mid)
+        path = manager.find_email_path(
+            mid, exclude_accounts=scope.excluded_uuids
+        )
         if path is None or server._path_in_excluded_account(
             path, scope.excluded_uuids
         ):
